@@ -1,0 +1,279 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<title>Modem Logs</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+
+<!-- Chart.js -->
+<script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+
+<!-- Excel Export -->
+<script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
+
+<style>
+body{
+    margin:0;
+    background:#0f172a;
+    color:#e5e7eb;
+    font-family:Arial;
+}
+
+.main{
+    padding:20px;
+    max-width:1400px;
+    margin:auto;
+}
+
+h1{
+    color:#38bdf8;
+    margin-bottom:10px;
+}
+
+.back{
+    color:#38bdf8;
+    text-decoration:none;
+    font-weight:bold;
+    display:inline-block;
+    margin-bottom:15px;
+}
+
+/* ===== FILTERS ===== */
+.filters,.time-filter{
+    display:flex;
+    gap:15px;
+    flex-wrap:wrap;
+    margin-bottom:15px;
+    align-items:center;
+}
+
+.time-filter input,.time-filter button{
+    background:#020617;
+    color:#e5e7eb;
+    border:1px solid #334155;
+    padding:6px 10px;
+    border-radius:6px;
+}
+
+.time-filter button:hover{
+    background:#1e293b;
+}
+
+.export-btn{
+    background:#22c55e;
+    color:#020617;
+    border:none;
+    padding:8px 14px;
+    border-radius:6px;
+    font-weight:bold;
+    cursor:pointer;
+}
+
+/* ===== CHART ===== */
+.chart-wrapper{
+    height:420px;
+    background:#020617;
+    padding:15px;
+    border-radius:10px;
+    margin-bottom:25px;
+}
+
+canvas{
+    width:100%!important;
+    height:100%!important;
+}
+
+/* ===== TABLE ===== */
+table{
+    width:100%;
+    border-collapse:collapse;
+    background:#020617;
+}
+
+th,td{
+    padding:8px;
+    border-bottom:1px solid #1e293b;
+    text-align:center;
+}
+
+th{
+    color:#38bdf8;
+    position:sticky;
+    top:0;
+    background:#020617;
+}
+</style>
+</head>
+
+<body>
+
+<div class="main">
+
+<a href="/" class="back">⬅ Back to Dashboard</a>
+
+<h1>📜 Logs for IMEI: {{ imei }}</h1>
+
+<!-- TIME FILTER -->
+<div class="time-filter">
+    <label>From</label>
+    <input type="datetime-local" id="fromTime">
+    <label>To</label>
+    <input type="datetime-local" id="toTime">
+    <button onclick="applyTimeFilter()">Apply</button>
+    <button onclick="clearTimeFilter()">Clear</button>
+    <button class="export-btn" onclick="exportExcel()">⬇ Export Excel</button>
+</div>
+
+<!-- VALUE FILTER -->
+<div class="filters">
+    <label><input type="checkbox" checked data-ds="0"> Instant Flow</label>
+    <label><input type="checkbox" checked data-ds="1"> Cumulative Flow</label>
+    <label><input type="checkbox" checked data-ds="2"> Positive Flow</label>
+    <label><input type="checkbox" checked data-ds="3"> Negative Flow</label>
+    <label><input type="checkbox" checked data-ds="4"> Sampling</label>
+</div>
+
+<!-- CHART -->
+<div class="chart-wrapper">
+    <canvas id="logChart"></canvas>
+</div>
+
+<!-- TABLE -->
+<table>
+<thead>
+<tr>
+    <th>Timestamp</th>
+    <th>Instant Flow</th>
+    <th>Cumulative Flow</th>
+    <th>Positive Flow</th>
+    <th>Negative Flow</th>
+    <th>Sampling</th>
+</tr>
+</thead>
+<tbody id="rows"></tbody>
+</table>
+
+</div>
+
+<script>
+let chart, rawData=[], fromFilter=null, toFilter=null;
+
+async function fetchData(){
+    const res = await fetch("/api/logs/{{ imei }}");
+    rawData = await res.json();
+    render();
+}
+
+function applyTimeFilter(){
+    fromFilter = fromTime.value ? new Date(fromTime.value) : null;
+    toFilter   = toTime.value ? new Date(toTime.value) : null;
+    render();
+}
+
+function clearTimeFilter(){
+    fromFilter = null;
+    toFilter = null;
+    fromTime.value="";
+    toTime.value="";
+    render();
+}
+
+function render(){
+    const labels=[],inst=[],cum=[],pos=[],neg=[],samp=[];
+    rows.innerHTML="";
+
+    rawData.forEach(r=>{
+        const t = new Date(r.timestamp.replace(" ","T"));
+        if(fromFilter && t < fromFilter) return;
+        if(toFilter && t > toFilter) return;
+
+        const d = r.decoded_measurements;
+        if(!d) return;
+
+        const positive=(d.total_cumulative_whole||0)+(d.total_cumulative_decimal||0);
+        const negative=(d.negative_cumulative_whole||0)+(d.negative_cumulative_decimal||0);
+
+        labels.push(r.timestamp);
+        inst.push(d.transient_flow||0);
+        cum.push(positive-negative);
+        pos.push(positive);
+        neg.push(negative);
+        samp.push(d.sampling_value||0);
+
+        rows.innerHTML += `
+        <tr>
+            <td>${r.timestamp}</td>
+            <td>${d.transient_flow??0}</td>
+            <td>${(positive-negative).toFixed(3)}</td>
+            <td>${positive.toFixed(3)}</td>
+            <td>${negative.toFixed(3)}</td>
+            <td>${d.sampling_value??0}</td>
+        </tr>`;
+    });
+
+    if(!chart){
+        chart = new Chart(logChart,{
+            type:"line",
+            data:{labels,datasets:[
+                {label:"Instant Flow",data:inst},
+                {label:"Cumulative Flow",data:cum},
+                {label:"Positive Flow",data:pos},
+                {label:"Negative Flow",data:neg},
+                {label:"Sampling",data:samp}
+            ]},
+            options:{responsive:true,maintainAspectRatio:false}
+        });
+
+        document.querySelectorAll(".filters input").forEach(cb=>{
+            cb.onchange=()=>{
+                chart.getDatasetMeta(cb.dataset.ds).hidden=!cb.checked;
+                chart.update();
+            };
+        });
+    }else{
+        chart.data.labels = labels;
+        chart.data.datasets[0].data = inst;
+        chart.data.datasets[1].data = cum;
+        chart.data.datasets[2].data = pos;
+        chart.data.datasets[3].data = neg;
+        chart.data.datasets[4].data = samp;
+        chart.update();
+    }
+}
+
+function exportExcel(){
+    const out=[];
+    rawData.forEach(r=>{
+        const t=new Date(r.timestamp.replace(" ","T"));
+        if(fromFilter && t<fromFilter) return;
+        if(toFilter && t>toFilter) return;
+
+        const d=r.decoded_measurements;
+        if(!d) return;
+
+        const pos=(d.total_cumulative_whole||0)+(d.total_cumulative_decimal||0);
+        const neg=(d.negative_cumulative_whole||0)+(d.negative_cumulative_decimal||0);
+
+        out.push({
+            Timestamp:r.timestamp,
+            "Instant Flow":d.transient_flow??0,
+            "Cumulative Flow":(pos-neg).toFixed(3),
+            "Positive Flow":pos.toFixed(3),
+            "Negative Flow":neg.toFixed(3),
+            "Sampling":d.sampling_value??0
+        });
+    });
+
+    if(!out.length){ alert("No data"); return; }
+
+    const ws=XLSX.utils.json_to_sheet(out);
+    const wb=XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb,ws,"Logs");
+    XLSX.writeFile(wb,`IMEI_{{ imei }}_Logs.xlsx`);
+}
+
+fetchData();
+setInterval(fetchData,3000);
+</script>
+
+</body>
+</html>
